@@ -46,6 +46,9 @@ public class SegmentedTranscriptionService {
       throws Exception {
     Files.createDirectories(audioDir);
     Path outputPattern = audioDir.resolve("audio_%03d.mp3");
+    // -ar/-ac 把分片统一成 16kHz 单声道：WebSocket 实时识别要在 run-task 里声明 format 与 sample_rate
+    // （ai.asr.ws.*，默认 mp3/16000），而声明与真实音频不符时服务端不报错、只解出静音或乱码。
+    // 跟着源视频走的话每个视频的采样率都可能不同，声明值就无从写死；16kHz 单声道也是语音识别的标准输入。
     processes.ffmpeg(
         List.of(
             "-y",
@@ -54,6 +57,10 @@ public class SegmentedTranscriptionService {
             "-vn",
             "-acodec",
             "libmp3lame",
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
             "-f",
             "segment",
             "-segment_time",

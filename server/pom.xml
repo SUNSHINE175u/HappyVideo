@@ -121,6 +121,14 @@
 			<scope>test</scope>
 		</dependency>
 
+		<!-- 与 okhttp 同版本；JDK 自带的 HttpServer 不支持 WebSocket 升级，实时识别协议只能用它做端到端测试。 -->
+		<dependency>
+			<groupId>com.squareup.okhttp3</groupId>
+			<artifactId>mockwebserver</artifactId>
+			<version>4.12.0</version>
+			<scope>test</scope>
+		</dependency>
+
 	</dependencies>
 
 	<build>

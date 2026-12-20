@@ -51,7 +51,7 @@ python3 scripts/evaluate-claims.py --live --category 否定 --limit 2
 ## 资源与成本
 
 - `MEDIA_MAX_FRAMES` 取 1 至 5000，默认 5000。抽帧分辨率限制在 1920×1080 内，保留宽高比。每个实例按音频每秒 64000 字节和每帧 1 MiB 估算临时占用，至少预留 `MEDIA_TEMP_FREE_MIB`，默认 512 MiB。空间紧张时降低抽帧量，无法容纳一帧时拒绝本次请求。实际文件大小会变化，共享磁盘仍需单独限制容量。
-- `AGENT_MAX_ESTIMATED_TOKENS` 默认 50000。配置每百万 Token 输入和输出单价后可设置 `AGENT_MAX_ESTIMATED_COST`，默认 0 表示关闭金额上限。每次对话请求会扣除已用预算并预估输入，单次输出最多 8192 Token。`inputTokensReported` 和 `outputTokensReported` 来自模型返回的用量，缺失时回退到估算并累计 `usageFallbackCalls`。持久分析任务按同一个 `run_id` 累计已入账的对话用量，重投和实例切换时继续扣减。记账失败会中止追加调用。新运行有独立预算，`analysis_latest` 仅保存每个任务最近一次运行。ASR、向量接口以及进程中断前未收到或未能保存的用量仍需和供应商对账。
+- `AGENT_MAX_ESTIMATED_TOKENS` 默认 500000。配置每百万 Token 输入和输出单价后可设置 `AGENT_MAX_ESTIMATED_COST`，默认 0 表示关闭金额上限。每次对话请求会扣除已用预算并预估输入，单次输出上限由 `LLM_MAX_OUTPUT_TOKENS`（默认 65536）与预算余量取小。推理模型的 reasoning token 与正文共用这份额度：正文为空且 `finish_reason=length` 时先记 `modelOutputTruncated`，再关闭 thinking 用同一额度补投一次（记 `thinkingFallbackCalls`），补投仍截断才按不可重试收敛；`LLM_TRUNCATION_THINKING_FALLBACK=false` 关闭兜底。`inputTokensReported` 和 `outputTokensReported` 来自模型返回的用量，缺失时回退到估算并累计 `usageFallbackCalls`。持久分析任务按同一个 `run_id` 累计已入账的对话用量，重投和实例切换时继续扣减。记账失败会中止追加调用。新运行有独立预算，`analysis_latest` 仅保存每个任务最近一次运行。ASR、向量接口以及进程中断前未收到或未能保存的用量仍需和供应商对账。
 
 ## 追踪与告警
 

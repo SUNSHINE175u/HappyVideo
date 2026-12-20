@@ -42,13 +42,17 @@ class ResourcePolicyTest {
       assertEquals(0.00016, t.currentUsage().estimatedCost(), 1e-10);
       t.modelCall("B", "abcd", "总结", 2, 4, System.nanoTime(), null);
       assertEquals(63, t.currentUsage().estimatedTokens());
-      assertEquals(6, t.outputLimit("abcd", 70, 0, 2, 4));
-      assertEquals(7, t.outputLimit("abcd", 500, 0.000201, 2, 4));
-      assertThrows(
-          AgentLoopService.BudgetExceededException.class, () -> t.outputLimit("abcd", 64, 0, 2, 4));
+      assertEquals(6, t.outputLimit("abcd", 70, 0, 2, 4, 16384));
+      assertEquals(7, t.outputLimit("abcd", 500, 0.000201, 2, 4, 16384));
       assertThrows(
           AgentLoopService.BudgetExceededException.class,
-          () -> t.outputLimit("abcd", 100, 0.000171, 2, 4));
+          () -> t.outputLimit("abcd", 64, 0, 2, 4, 16384));
+      assertThrows(
+          AgentLoopService.BudgetExceededException.class,
+          () -> t.outputLimit("abcd", 100, 0.000171, 2, 4, 16384));
+      // 上限本身生效：预算充足时按 maxOutputTokens 截断，而不是无限放大。
+      assertEquals(64, t.outputLimit("abcd", 500000, 0, 2, 4, 64));
+      assertThrows(IllegalArgumentException.class, () -> t.outputLimit("abcd", 70, 0, 2, 4, 0));
     } finally {
       t.clear();
     }
@@ -95,7 +99,19 @@ class ResourcePolicyTest {
     var telemetry = new AgentTelemetry(null, json, null);
     var model =
         new com.example.server.utils.DeepSeekUtils(
-            "fixture", "http://127.0.0.1:1/v1", "test", 1, 0, 0, 0, 1, telemetry, json, executor);
+            "fixture",
+            "http://127.0.0.1:1/v1",
+            "test",
+            1,
+            4096,
+            true,
+            0,
+            0,
+            0,
+            1,
+            telemetry,
+            json,
+            executor);
     var context =
         new com.example.server.dto.VideoContext(
             "fixture",

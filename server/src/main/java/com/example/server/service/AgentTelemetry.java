@@ -338,8 +338,23 @@ public class AgentTelemetry {
     }
   }
 
+  /**
+   * 计算本次模型调用的 max_tokens。
+   *
+   * <p>{@code maxOutputTokens} 是单次响应允许的输出上限，不是预算余量。推理模型（如 deepseek-flash / DeepSeek-V4.1-Flash）的
+   * reasoning token 同样计入输出，上限给小了会让 reasoning 吃光额度、content
+   * 返回空串（finish_reason=length），上层只能看到「模型返回空响应」。 因此上限由调用方按模型能力配置，这里只负责不让它超过剩余预算。
+   */
   public int outputLimit(
-      String prompt, long tokenBudget, double costBudget, double inputPrice, double outputPrice) {
+      String prompt,
+      long tokenBudget,
+      double costBudget,
+      double inputPrice,
+      double outputPrice,
+      int maxOutputTokens) {
+    if (maxOutputTokens < 1) {
+      throw new IllegalArgumentException("模型输出上限必须大于 0");
+    }
     BudgetUsage usage = currentUsage();
     long estimate = estimateTokens(prompt);
     long available = tokenBudget - usage.estimatedTokens() - estimate;
@@ -351,6 +366,6 @@ public class AgentTelemetry {
       OperationCounter.BUDGET_REJECTIONS.increment();
       throw new AgentLoopService.BudgetExceededException("模型请求预计超出剩余 Token 或成本预算");
     }
-    return (int) Math.min(8192, available);
+    return (int) Math.min(maxOutputTokens, available);
   }
 }

@@ -215,7 +215,7 @@ public class TaskEventService implements MessageListener {
                           }
                         } catch (Exception e) {
                           remove(key, s);
-                          s.emitter.completeWithError(e);
+                          completeQuietly(s.emitter);
                         } finally {
                           s.sending.set(false);
                           if (s.pending.get() != null) flush(key, s);
@@ -242,9 +242,21 @@ public class TaskEventService implements MessageListener {
         }
       } catch (IOException | RuntimeException e) {
         remove(key, subscription);
-        subscription.emitter.completeWithError(e);
+        // 客户端已断开（broken pipe）时不能再 completeWithError：那会把异常派发回 Spring MVC，
+        // 触发全局异常处理器往已提交的 text/event-stream 响应里写 JSON，产生两条无意义的栈。
+        // 流上已经无法再携带任何状态，直接 complete 即可。
+        completeQuietly(subscription.emitter);
         log.debug("task_event_stream_closed key={}", key);
       }
+    }
+  }
+
+  /** 连接已断开时容器可能已经清理了该 emitter，complete() 本身也可能抛异常。这里只是收尾， 失败无需处理，也不能让它盖掉原始异常。 */
+  private void completeQuietly(SseEmitter emitter) {
+    try {
+      emitter.complete();
+    } catch (RuntimeException ignored) {
+      // 容器已因客户端断开清理了该 emitter
     }
   }
 

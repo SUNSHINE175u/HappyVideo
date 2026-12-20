@@ -23,9 +23,13 @@ import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
 import dev.langchain4j.model.chat.response.ChatResponse;
 import dev.langchain4j.model.openai.OpenAiChatModel;
+import dev.langchain4j.model.openai.OpenAiChatRequestParameters;
+import dev.langchain4j.model.output.FinishReason;
+import dev.langchain4j.model.output.TokenUsage;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
@@ -33,6 +37,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
@@ -43,6 +49,7 @@ public class DeepSeekUtils {
 
   private static final int MAX_MODEL_ATTEMPTS = 3;
   private static final int MAX_CAUSE_DEPTH = 8;
+  private static final Logger log = LoggerFactory.getLogger(DeepSeekUtils.class);
   private static final String SYSTEM_POLICY =
       """
             你是 DoVideoAI 的受控 Video Agent 模型组件，只执行当前请求开头明确指定的
@@ -59,6 +66,8 @@ public class DeepSeekUtils {
   private final AgentTelemetry telemetry;
   private final ThreadPoolTaskExecutor modelCallExecutor;
   private final long modelTimeoutMs;
+  private final int maxOutputTokens;
+  private final boolean thinkingFallbackOnTruncation;
   private final double maxCost;
   private final long maxTokens;
   private final double inputPricePerMillion;
@@ -69,16 +78,25 @@ public class DeepSeekUtils {
       @Value("${ai.deepseek.base-url}") String baseUrl,
       @Value("${ai.deepseek.model:deepseek-ai/DeepSeek-V3.2}") String modelName,
       @Value("${ai.deepseek.timeout-seconds:300}") long timeoutSeconds,
+      @Value("${ai.deepseek.max-output-tokens:65536}") int maxOutputTokens,
+      @Value("${ai.deepseek.truncation-thinking-fallback:true}")
+          boolean thinkingFallbackOnTruncation,
       @Value("${ai.deepseek.input-price-per-million:0}") double inputPricePerMillion,
       @Value("${ai.deepseek.output-price-per-million:0}") double outputPricePerMillion,
       @Value("${agent.budget.max-estimated-cost:0}") double maxEstimatedCost,
-      @Value("${agent.budget.max-estimated-tokens:50000}") long maxTokens,
+      @Value("${agent.budget.max-estimated-tokens:500000}") long maxTokens,
       AgentTelemetry telemetry,
       ObjectMapper objectMapper,
       @Qualifier("modelCallExecutor") ThreadPoolTaskExecutor modelCallExecutor) {
     if (timeoutSeconds < 1) {
       throw new IllegalArgumentException("模型超时时间必须大于 0");
     }
+    // 推理模型的 reasoning token 计入输出额度，上限过小会得到 content 为空的截断响应。
+    if (maxOutputTokens < 1) {
+      throw new IllegalArgumentException("模型输出 Token 上限必须大于 0");
+    }
+    this.maxOutputTokens = maxOutputTokens;
+    this.thinkingFallbackOnTruncation = thinkingFallbackOnTruncation;
     this.maxCost = maxEstimatedCost;
     this.maxTokens = maxTokens;
     if (!Double.isFinite(maxCost)
@@ -443,18 +461,33 @@ public class DeepSeekUtils {
   }
 
   private String chat(String stage, String prompt) {
+    String billablePrompt = SYSTEM_POLICY + "\n" + prompt;
+    List<ChatMessage> messages =
+        List.of(SystemMessage.from(SYSTEM_POLICY), UserMessage.from(prompt));
     RuntimeException lastError = null;
     for (int attempt = 0; attempt < MAX_MODEL_ATTEMPTS; attempt++) {
       long started = System.nanoTime();
       try {
-        ChatResponse reply = invokeModel(prompt);
-        String response = reply.aiMessage().text();
+        int limit = outputLimit(billablePrompt);
+        ChatResponse reply = send(stage, messages, null, limit);
+        String response = reply.aiMessage() == null ? null : reply.aiMessage().text();
         if (response == null || response.isBlank()) {
+          if (isTruncated(reply)) throw new NonRetriableException(truncationMessage(stage, limit));
           throw new RetriableException("模型返回空响应");
+        }
+        if (isTruncated(reply)) {
+          // 正文非空但 finish_reason=length：JSON 很可能不完整。仍然交给上层解析，
+          // 但留下计数与日志，便于把随后的解析失败归因到输出截断而不是模型不听话。
+          telemetry.incrementCurrent("modelOutputPartiallyTruncated", 1);
+          log.warn(
+              "model_output_partially_truncated stage={} maxTokensSent={} contentChars={}",
+              stage,
+              limit,
+              response.length());
         }
         telemetry.modelCall(
             stage,
-            SYSTEM_POLICY + "\n" + prompt,
+            billablePrompt,
             response,
             inputPricePerMillion,
             outputPricePerMillion,
@@ -479,18 +512,58 @@ public class DeepSeekUtils {
     throw new IllegalStateException("模型调用达到最大重试次数", lastError);
   }
 
-  private int outputLimit(String prompt) {
-    return telemetry.outputLimit(
-        prompt, maxTokens, maxCost, inputPricePerMillion, outputPricePerMillion);
+  /**
+   * 下发一次模型请求，并对「reasoning 吃光输出额度」做一次兜底。
+   *
+   * <p>推理模型（deepseek-flash = DeepSeek-V4.1-Flash，默认 effort=high）的 reasoning token 与正文共用 {@code
+   * max_tokens}。reasoning 长度波动很大：同一份 VideoContext 有时 1.5k token 就收尾，有时超过 16k 仍未结束，此时 {@code
+   * content} 为空且 {@code finish_reason=length}。用同样的参数重投只是重复同一次采样，因此兜底改成关闭 thinking，
+   * 让全部输出额度留给正文；兜底仍被截断才由调用方按不可重试收敛。
+   */
+  private ChatResponse send(
+      String stage, List<ChatMessage> messages, List<ToolSpecification> tools, int limit) {
+    ChatResponse reply = invokeModel(request(messages, tools, limit, false));
+    if (!isReasoningTruncated(reply)) return reply;
+    telemetry.incrementCurrent("modelOutputTruncated", 1);
+    accountTruncatedUsage(reply);
+    if (!thinkingFallbackOnTruncation) return reply;
+    telemetry.incrementCurrent("thinkingFallbackCalls", 1);
+    log.warn(
+        "model_output_truncated stage={} maxTokensSent={} configuredMaxOutputTokens={} fallback=thinking-disabled",
+        stage,
+        limit,
+        maxOutputTokens);
+    return invokeModel(request(messages, tools, limit, true));
   }
 
-  private ChatResponse invokeModel(String prompt) {
-    ChatRequest request =
-        ChatRequest.builder()
-            .maxOutputTokens(outputLimit(SYSTEM_POLICY + "\n" + prompt))
-            .messages(List.of(SystemMessage.from(SYSTEM_POLICY), UserMessage.from(prompt)))
-            .build();
-    return invokeModel(request);
+  private ChatRequest request(
+      List<ChatMessage> messages,
+      List<ToolSpecification> tools,
+      int limit,
+      boolean disableThinking) {
+    ChatRequest.Builder builder = ChatRequest.builder().maxOutputTokens(limit).messages(messages);
+    if (tools != null) builder.toolSpecifications(tools);
+    if (disableThinking) {
+      builder.parameters(
+          OpenAiChatRequestParameters.builder()
+              .customParameters(Map.of("thinking", Map.of("type", "disabled")))
+              .build());
+    }
+    return builder.build();
+  }
+
+  private int outputLimit(String prompt) {
+    int limit =
+        telemetry.outputLimit(
+            prompt,
+            maxTokens,
+            maxCost,
+            inputPricePerMillion,
+            outputPricePerMillion,
+            maxOutputTokens);
+    // 记录本次实际下发的 max_tokens，便于事后从 trace 里判断空响应是否由额度不足导致。
+    telemetry.valueCurrent("maxOutputTokens", limit);
+    return limit;
   }
 
   private ChatResponse invokeModel(ChatRequest request) {
@@ -536,13 +609,9 @@ public class DeepSeekUtils {
     int total = 0;
     for (int round = 0; round < maxRounds; round++) {
       String billablePrompt = messages.toString() + toolSpecifications;
-      ChatRequest request =
-          ChatRequest.builder()
-              .maxOutputTokens(outputLimit(billablePrompt))
-              .messages(messages)
-              .toolSpecifications(toolSpecifications)
-              .build();
-      ChatResponse response = invokeToolModel(stage, request, billablePrompt);
+      int limit = outputLimit(billablePrompt);
+      ChatResponse response =
+          invokeToolModel(stage, List.copyOf(messages), toolSpecifications, billablePrompt, limit);
       AiMessage aiMessage = response.aiMessage();
       if (aiMessage.hasToolExecutionRequests()) {
         messages.add(aiMessage);
@@ -568,12 +637,17 @@ public class DeepSeekUtils {
     throw new IllegalStateException("Function calling exceeded max rounds: " + stage);
   }
 
-  private ChatResponse invokeToolModel(String stage, ChatRequest request, String prompt) {
+  private ChatResponse invokeToolModel(
+      String stage,
+      List<ChatMessage> messages,
+      List<ToolSpecification> tools,
+      String prompt,
+      int limit) {
     RuntimeException lastError = null;
     for (int attempt = 0; attempt < MAX_MODEL_ATTEMPTS; attempt++) {
       long started = System.nanoTime();
       try {
-        ChatResponse response = invokeModel(request);
+        ChatResponse response = send(stage, messages, tools, limit);
         AiMessage aiMessage = response == null ? null : response.aiMessage();
         if (aiMessage == null) throw new RetriableException("模型返回空响应");
         String responseText =
@@ -583,6 +657,8 @@ public class DeepSeekUtils {
                     .collect(Collectors.joining("\n"))
                 : aiMessage.text();
         if (responseText == null || responseText.isBlank()) {
+          if (isTruncated(response))
+            throw new NonRetriableException(truncationMessage(stage, limit));
           throw new RetriableException("模型返回空响应");
         }
         telemetry.modelCall(
@@ -614,6 +690,47 @@ public class DeepSeekUtils {
       }
     }
     throw new IllegalStateException("模型调用达到最大重试次数", lastError);
+  }
+
+  /** finish_reason=length：输出额度被耗尽。 */
+  private boolean isTruncated(ChatResponse reply) {
+    return reply != null
+        && reply.metadata() != null
+        && reply.metadata().finishReason() == FinishReason.LENGTH;
+  }
+
+  /** finish_reason=length 且既无正文也无工具调用：额度被 reasoning 吃光，重投同一请求没有意义。 */
+  private boolean isReasoningTruncated(ChatResponse reply) {
+    if (!isTruncated(reply)) return false;
+    AiMessage message = reply.aiMessage();
+    if (message != null && message.hasToolExecutionRequests()) return false;
+    String text = message == null ? null : message.text();
+    return text == null || text.isBlank();
+  }
+
+  /**
+   * 被截断的响应同样被供应商计费，却不会走 modelCall 记账。这里把用量补进预算， 否则「截断 + 兜底重投」会悄悄绕过 {@code
+   * AGENT_MAX_ESTIMATED_TOKENS}。
+   */
+  private void accountTruncatedUsage(ChatResponse reply) {
+    TokenUsage usage = reply == null ? null : reply.tokenUsage();
+    Integer total = usage == null ? null : usage.totalTokenCount();
+    if (total == null || total < 1) return;
+    telemetry.incrementCurrent("truncatedTokensBilled", total);
+    telemetry.incrementCurrent("budgetTokens", total);
+  }
+
+  /** 报错里给出本次真正下发的 max_tokens：它可能因预算被夹小，只看配置值会误导排查方向。 */
+  private String truncationMessage(String stage, int limit) {
+    return "模型输出被截断：stage="
+        + stage
+        + " 本次 max_tokens="
+        + limit
+        + "（LLM_MAX_OUTPUT_TOKENS="
+        + maxOutputTokens
+        + "），"
+        + (thinkingFallbackOnTruncation ? "关闭 thinking 兜底后仍装不下正文，" : "reasoning 吃光输出额度，")
+        + "请调大 LLM_MAX_OUTPUT_TOKENS 或 AGENT_MAX_ESTIMATED_TOKENS";
   }
 
   private boolean isRetriableModelFailure(Throwable error) {

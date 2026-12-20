@@ -18,6 +18,10 @@ set +a
 export DB_URL="${DB_URL/localhost/127.0.0.1}"
 export REDIS_HOST=127.0.0.1 MINIO_ENDPOINT=http://127.0.0.1:9000 QDRANT_URL=http://127.0.0.1:6333
 export SILICONFLOW_BASE_URL=http://127.0.0.1:18997/v1 ASR_URL=http://127.0.0.1:18997/transcribe
+# ASR 与 Embedding 现在使用独立于 LLM 网关的凭据与地址，必须一并指回 stub：
+# 否则后端会拿空 Key 直连 DashScope，且 /v1/embeddings 的调用断言不成立。
+export ASR_API_KEY=fixture EMBEDDING_API_KEY=fixture
+export EMBEDDING_BASE_URL=http://127.0.0.1:18997/v1
 trap 'cd "$sandbox"; docker compose down --volumes --remove-orphans' EXIT
 export METRICS_ENABLED=true METRICS_TOKEN="$(openssl rand -hex 24)"
 bash scripts/dev-up.sh

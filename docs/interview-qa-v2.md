@@ -91,7 +91,7 @@ DoVideoAI 是我用 AI Coding 辅助开发的长视频内容理解平台。用�
 
 ### Q5：ASR、OCR、Embedding 和 LLM 分别怎么选？
 
-我的选型原则是中文视频效果、成本、接入复杂度和结果可追溯性。ASR 当前通过托管接口调用 TeleSpeechASR，并按 60 秒切片获得稳定的分钟级时间范围；OCR 使用本地 Tesseract，适合字幕、PPT 和代码文字，复杂图表不是它的能力边界。Embedding 使用 BGE-M3，负责用户目标和 Chunk 摘要的语义相似度。Planner、Executor、Critic 通过 LangChain4j 接入 OpenAI 兼容网关上的 DeepSeek 系列模型。
+我的选型原则是中文视频效果、成本、接入复杂度和结果可追溯性。ASR 当前通过托管接口调用 Qwen-Audio-3.1-ASR，并按 60 秒切片获得稳定的分钟级时间范围；OCR 使用本地 Tesseract，适合字幕、PPT 和代码文字，复杂图表不是它的能力边界。Embedding 使用 Text-Embedding-V3，负责用户目标和 Chunk 摘要的语义相似度。Planner、Executor、Critic 通过 LangChain4j 接入 OpenAI 兼容网关上的 DeepSeek 系列模型。
 
 这四类能力都被封装在各自边界里。ASR 或 OCR 单路失败可以保留另一条证据；Embedding 或 Qdrant 不可用可以回退本地排序；LLM 输出必须经过结构和证据校验。这样更换模型时主要影响适配层和版本缓存，不需要重写 VideoContext、Agent 状态和业务流程。
 

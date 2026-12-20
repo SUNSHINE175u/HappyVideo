@@ -20,7 +20,9 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
@@ -152,6 +154,16 @@ public class ApiExceptionHandler {
       return badRequest(argumentException);
     if (cause instanceof Exception exception) return internalError(exception);
     return internalError(error);
+  }
+
+  /**
+   * SSE 客户端断开（broken pipe）后容器会派发这个异常。响应头早已以 text/event-stream 提交， 任何 JSON 错误体都写不回去，走兜底只会多打一条 ERROR
+   * 和一条 HttpMessageNotWritableException。这里只记 DEBUG、不写响应体。
+   */
+  @ExceptionHandler(AsyncRequestNotUsableException.class)
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void clientDisconnected(AsyncRequestNotUsableException error) {
+    log.debug("sse_client_disconnected reason={}", error.getMessage());
   }
 
   // ---- 兜底：真正未知的异常才落到这里，不对外泄漏细节 ----

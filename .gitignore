@@ -4,6 +4,8 @@
 .env
 .env.*
 !.env.example
+# 本机端口/路径覆盖，不入库
+docker-compose.override.yml
 server/target/
 client/node_modules/
 client/dist/

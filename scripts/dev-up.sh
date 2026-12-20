@@ -13,7 +13,7 @@ done
 
 if [[ ! -f .env ]]; then
   cp .env.example .env
-  echo "Created .env. Set SILICONFLOW_API_KEY and replace the example passwords, then run this script again."
+  echo "Created .env. Set SILICONFLOW_API_KEY and DASHSCOPE_API_KEY and replace the example passwords, then run this script again."
   exit 1
 fi
 
@@ -30,6 +30,16 @@ for variable in \
     exit 1
   fi
 done
+
+# ASR 与 Embedding 使用独立于 LLM 网关的凭据（默认阿里云百炼 DashScope）。缺失时分析仍能跑完，
+# 但视频没有语音转写、向量检索退化为本地排序，因此显式提示而不是静默降级。
+# 不做强制校验：Infistar Profile 下这两项分别来自 SILICONFLOW_API_KEY 与 INFISTAR_API_KEY。
+if [[ -z "${ASR_API_KEY:-${DASHSCOPE_API_KEY:-${SILICONFLOW_API_KEY:-}}}" ]]; then
+  echo "Warning: no ASR credential (set DASHSCOPE_API_KEY or ASR_API_KEY); transcripts will be unavailable." >&2
+fi
+if [[ -z "${EMBEDDING_API_KEY:-${DASHSCOPE_API_KEY:-}}" ]]; then
+  echo "Warning: no embedding credential (set DASHSCOPE_API_KEY or EMBEDDING_API_KEY); vector retrieval degrades to local ranking." >&2
+fi
 
 if [[ ! -d mysql/data/mysql && "${DB_USERNAME:-}" != "${MYSQL_APP_USER:-dovideo}" ]]; then
   echo "DB_USERNAME and MYSQL_APP_USER must match for a fresh database." >&2

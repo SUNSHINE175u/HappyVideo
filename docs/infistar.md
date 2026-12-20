@@ -16,6 +16,6 @@ Infistar 是 DOVideo-AI 推理和文本 Embedding 的可选服务商。后端通
 
 ## 验证与切换
 
-用一段新视频执行一次解析并试一次追问。若 Infistar 返回 401，检查 Key 或有效期。若模型不可用，确认令牌分组包含配置中的两个模型。语音转写仍需要有效的 `SILICONFLOW_API_KEY`。
+用一段新视频执行一次解析并试一次追问。若 Infistar 返回 401，检查 Key 或有效期。若模型不可用，确认令牌分组包含配置中的两个模型。语音转写仍需要有效的 `SILICONFLOW_API_KEY`；若 `.env` 里为 DashScope 设置过 `ASR_URL` / `ASR_MODEL` / `ASR_API_KEY`，启用本 Profile 时需一并改回 SiliconFlow 的取值，否则会拿 SiliconFlow 的 Key 调用别家的模型名。
 
 Infistar 默认使用独立的 Qdrant 集合 `video_chunks_infistar`。更换 Embedding 模型时，通过 `INFISTAR_QDRANT_COLLECTION` 指定新集合，并用新模型重建已有视频的索引及缓存片段向量，避免混用向量。试用时可先使用新视频，已有分析任务的主链路配置按部署计划切换。移除 `infistar` Profile 并重启后端即可恢复原网关。
