@@ -6,7 +6,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Xiaoc7r/DOVideo-AI/stargazers"><img src="https://img.shields.io/github/stars/Xiaoc7r/DOVideo-AI?style=flat-square" alt="GitHub Stars"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e?style=flat-square" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/Java-21-E76F00?style=flat-square" alt="Java 21">
   <img src="https://img.shields.io/badge/Spring%20Boot-3.5.9-6DB33F?style=flat-square" alt="Spring Boot 3.5.9">
@@ -335,15 +334,6 @@ Java 使用 Google Java Format，网页与扩展使用 Prettier，CI 检查格�
 - **[Infistar 无限星河 AI](https://www.infistar.cc/register?aff=NQ47XGQE&ref_source=link)** · 用一个 API Key 接入多种推理和向量模型。[接入指南](docs/infistar.md)
 
 ---
-
-## Star History
-
-<a href="https://www.star-history.com/?repos=Xiaoc7r%2FDOVideo-AI&amp;type=date&amp;legend=top-left">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=xiaoc7r%2Fdovideo-ai&amp;type=date&amp;legend=top-left&amp;theme=dark">
-    <img alt="DOVideo-AI Star History" src="https://api.star-history.com/chart?repos=xiaoc7r%2Fdovideo-ai&amp;type=date&amp;legend=top-left">
-  </picture>
-</a>
 
 ## License
 
